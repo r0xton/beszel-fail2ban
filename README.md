@@ -1,0 +1,94 @@
+# Beszel Fail2ban Collector v0.3 – Proxmox mit Docker-VM
+
+## Architektur und Status
+
+- Proxmox-Host: Fail2ban, Python-Collector (systemd-Timer), nativer Beszel-Agent.
+- Docker-VM: bestehender Docker-Agent; der Hub bleibt an seinem bisherigen Standort.
+- Beide Agenten werden als getrennte Systeme am selben Hub registriert. Keine VM-Freigaben, kein zusätzlicher Metrics-HTTP-Port, kein Fail2ban-Socket im Gast.
+- Stand 09.12.2026: stabile Beszel-Version 0.21.2; der Custom-Metrics-PR https://github.com/henrygd/beszel/pull/2562 ist offen. Die Metriken können bereits lokal erfasst werden; Diagramme benötigen einen kompatiblen Agenten UND Hub. Dieses Paket enthält keine Beszel-Binaries.
+- 13 Python-Tests mit simulierten Daten und Shell-Syntaxprüfung bestanden. Kein realer Proxmox-/Fail2ban-/Beszel-End-to-End-Test.
+
+## 1. Nativen Agenten installieren (stabil, unabhängig vom Collector)
+
+In der vorhandenen Beszel-Weboberfläche ein neues System anlegen (z. B. PVE-EliteDesk), nicht den bestehenden VM-Eintrag ändern. Als Host die interne Management-IP von Proxmox verwenden. Den Linux-Binary-Installationsbefehl aus der Oberfläche kopieren und auf dem Proxmox-Host ausführen. Er enthält die individuellen Verbindungsdaten. Vor Ausführung das Installationsskript prüfen. Bei bestehendem nativen Agenten diesen Schritt überspringen. Passende Version zum Hub auswählen, keine experimentellen Updates auf Produktion erzwingen.
+
+Offizielle Anleitung: https://beszel.dev/guide/agent-installation
+
+Prüfen:
+
+```sh
+systemctl is-active beszel-agent
+systemctl show beszel-agent -p User -p FragmentPath
+```
+
+Für eine ausgehende WebSocket-Verbindung benötigt der Agent die erreichbare Hub-URL und seinen eigenen Token. Für SSH-Fallback (Standardport 45876) nur den Hub im internen Netz zulassen. Keine Firewall-Regeln werden von diesem Paket geändert. Wenn WebSocket bereits funktioniert, kann optional `agent-websocket.example.conf` als systemd-Drop-in eingerichtet werden (Agent-Variable DISABLE_SSH=true, ab 0.18.4). Nicht die globale Hub-Einstellung verändern. Nach Änderung neu starten und Verbindung prüfen; bei Problemen Drop-in entfernen. Tokens nie posten.
+
+## 2. Collector direkt auf Proxmox installieren/aktualisieren
+
+Als root auf Proxmox (nicht in der VM) entpacken und in dieses Verzeichnis wechseln. Python >= 3.8, systemd und Fail2ban müssen vorhanden sein. Vorher Code prüfen.
+
+```sh
+pveversion
+python3 --version
+fail2ban-client status
+python3 -m unittest -v test_collector test_check_metrics
+python3 ./beszel-fail2ban.py
+sh ./install.sh
+systemctl is-active beszel-fail2ban.timer
+python3 /usr/local/libexec/beszel-fail2ban-check.py
+```
+
+Der Installer aktualisiert auch v0.2 an denselben Pfaden. Die Fail2ban-Konfiguration und Beszel-Daten werden nicht geändert. Der Collector läuft als root, um den vorhandenen lokalen Fail2ban-Socket abzufragen, führt nur status-Abfragen aus und ist durch systemd eingeschränkt. Die Datei wird atomar ersetzt, enthält keine IP-Adressen und ist lokal lesbar (0644). Bei Fehlern wird nur `fail2ban_collection_success 0` geschrieben, keine falschen Nullwerte. Der Timer plant einen neuen Lauf 30 Sekunden nach Ende des letzten Laufs.
+
+Wenn der offizielle Agent mit dem Standardbenutzer `beszel` läuft:
+
+```sh
+runuser -u beszel -- python3 /usr/local/libexec/beszel-fail2ban-check.py
+```
+
+Der Check prüft Alter, Erfolgsstatus, Jail-Serien, Summen und 64-KiB-Limit der vorgeschlagenen Beszel-Schnittstelle. Er läuft nicht automatisch als zusätzlicher Dienst. Bei abweichendem Agentbenutzer entsprechend anpassen. Er prüft Dateirechte unter dieser UID, nicht den vollständigen systemd-Sandbox-Kontext.
+
+Bei Fehlern: `journalctl -u beszel-fail2ban.service -n 30 --no-pager`.
+
+## 3. Experimentelle Diagramme (NICHT auf dem Produktions-Hub)
+
+Zunächst in separater Test-VM mit eigener Beszel-Datenbank und eigenen Tokens testen. Der offene PR ist kein offizieller Release. Den Quellcode vor dem Build prüfen. Auf einer Build-VM mit Git, Make, Go in der vom go.mod verlangten Version und Bun oder Node/npm:
+
+```sh
+git clone --branch custom-metrics --single-branch https://github.com/juliolins/beszel.git beszel-custom-test
+cd beszel-custom-test
+git rev-parse HEAD
+make build-agent build-hub OS=linux ARCH=amd64 NVML=false
+ls -l build/
+```
+
+Der Makefile-Entwurf erzeugt `build/beszel-agent_linux_amd64` und `build/beszel_linux_amd64`. Commit-ID notieren. Build nicht in dieser Entwicklungsumgebung ausgeführt. Quellen: https://github.com/juliolins/beszel/blob/custom-metrics/Makefile und https://beszel.dev/guide/compiling. Bei anderer Architektur entsprechend anpassen. Hub mit separatem Datenverzeichnis und internem Test-Port starten (Optionen mit `serve --help` prüfen), im Test-Hub ein Testsystem registrieren. Experimentellen Agenten zuerst mit synthetischen Metriken in der Test-VM prüfen, nicht auf dem produktiven Hypervisor. Den alten Docker-Agenten und Hub unverändert lassen.
+
+Beispiel `config.native.example.yml` ist für den nativen Agenten auf dem Fail2ban-Host vorgesehen. Für den Test kann der Pfad auf eine lokale Testdatei geändert werden. Beispielkonfiguration erst anwenden, wenn kompatible Binaries vorliegen. Das normale Agent-Datenverzeichnis ist meist `/var/lib/beszel-agent`; die PR-Version liest daraus `config.yml` oder den Pfad aus `CONFIG`. Bei vorhandener Konfiguration die Quellen integrieren, nicht überschreiben. Alternativ `agent-config.example.conf` als systemd-Drop-in nutzen und die YAML-Datei unter dem darin angegebenen Pfad ablegen, sofern keine anderen CONFIG-Einstellungen verloren gehen.
+
+Dokumentationsentwurf: https://github.com/juliolins/beszel-docs/blob/custom-metrics/en/guide/custom-metrics.md. Die Quellen verwenden unterschiedliche Include-Filter für getrennte Charts; die genaue Darstellung ist noch nicht getestet. `max_series: 128` reicht für 3 globale + 4 Serien je Jail (bis 31 Jails); PR-Maximum 256. Die Datei sollte nach spätestens 90 Sekunden ohne Aktualisierung als veraltet gelten. Kein Mount in der VM erforderlich.
+
+## 4. Metriken und Bedeutung
+
+- `fail2ban_collection_success`: 1 bei vollständiger Abfrage, 0 bei erkanntem Fehler, fehlend bei veralteter Datei.
+- `fail2ban_jails`: Zahl der aktiven Jails.
+- `fail2ban_active_bans`: Summe aktiver Sperren, keine eindeutigen IPs.
+- `fail2ban_currently_banned`, `fail2ban_currently_failed`: Werte pro Jail.
+- `fail2ban_banned_total`, `fail2ban_failed_total`: kumulative Jail-Zähler, können sich zurücksetzen. Rohwerte sind keine Tagesstatistik; langfristige Beszel-Rollups mitteln Werte. IP-Listen, GeoIP und exakte Tageszahlen aus Logs sind nicht implementiert.
+
+Der normale Agent kann bereits systemd-Dienststatus für Fail2ban anzeigen. Dies ersetzt nicht die geplanten numerischen Charts.
+
+## 5. Entfernen
+
+Als root auf Proxmox:
+
+```sh
+systemctl disable --now beszel-fail2ban.timer
+systemctl stop beszel-fail2ban.service
+rm /etc/systemd/system/beszel-fail2ban.service /etc/systemd/system/beszel-fail2ban.timer
+systemctl daemon-reload
+rm -f /usr/local/libexec/beszel-fail2ban.py /usr/local/libexec/beszel-fail2ban-check.py
+rm -f /var/lib/beszel-fail2ban/metrics.prom
+```
+
+Nur selbst hinzugefügte Metrikquellen/Drop-ins aus dem Agenten entfernen, falls verwendet, und diesen neu starten. Den nativen Agenten für Host-Monitoring behalten. Fail2ban und Docker bleiben unverändert.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Beszel Fail2ban metrics
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Unit=beszel-fail2ban.service
+
+[Install]
+WantedBy=timers.target

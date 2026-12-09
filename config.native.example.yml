@@ -1,0 +1,28 @@
+# Experimental PR #2562. Native agent on PVE, not the Docker VM.
+# Merge with existing config rather than replacing it.
+metrics:
+  max_series: 128
+  sources:
+    - path: /var/lib/beszel-fail2ban/metrics.prom
+      max_age: 90s
+      include: [fail2ban_collection_success]
+      chart:
+        title: Fail2ban collector status
+    - path: /var/lib/beszel-fail2ban/metrics.prom
+      max_age: 90s
+      include: [fail2ban_jails, fail2ban_active_bans]
+      # Separate default charts for different metric meanings.
+    - path: /var/lib/beszel-fail2ban/metrics.prom
+      max_age: 90s
+      include: [fail2ban_currently_banned]
+      chart:
+        title: Fail2ban - Active bans by jail
+    - path: /var/lib/beszel-fail2ban/metrics.prom
+      max_age: 90s
+      include: [fail2ban_currently_failed]
+      chart:
+        title: Fail2ban - Current failures by jail
+    - path: /var/lib/beszel-fail2ban/metrics.prom
+      max_age: 90s
+      include: [fail2ban_banned_total, fail2ban_failed_total]
+      counters: raw
