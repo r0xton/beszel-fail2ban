@@ -1,0 +1,35 @@
+# Custom build of Beszel with PR #2562 (custom metrics). Build context: repo root.
+FROM oven/bun:1-alpine AS web
+WORKDIR /app/internal/site
+COPY internal/site/package.json internal/site/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY internal/site/ ./
+RUN bun run build
+
+FROM golang:1.27-alpine AS builder
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . ./
+COPY --from=web /app/internal/site/dist ./internal/site/dist
+RUN apk add --no-cache ca-certificates && update-ca-certificates
+# Tests of the PR's Go packages
+RUN CGO_ENABLED=0 go test -tags='testing no_ui' ./agent/custommetrics/... ./internal/hub/systems/... ./internal/records/... ./internal/migrations/...
+RUN CGO_ENABLED=0 go build -ldflags "-w -s" -o /beszel ./internal/cmd/hub && \
+    CGO_ENABLED=0 go build -ldflags "-w -s" -o /agent ./internal/cmd/agent && rm -rf /tmp/*
+
+FROM scratch AS hub
+COPY --from=builder /beszel /
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+VOLUME ["/beszel_data"]
+EXPOSE 8090
+ENTRYPOINT ["/beszel"]
+CMD ["serve", "--http=0.0.0.0:8090"]
+
+FROM scratch AS agent
+COPY --from=builder /agent /agent
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /tmp /tmp
+COPY --from=builder /app/agent/test-data/amdgpu.ids /usr/share/libdrm/amdgpu.ids
+VOLUME ["/var/lib/beszel-agent"]
+ENTRYPOINT ["/agent"]

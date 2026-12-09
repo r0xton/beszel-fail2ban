@@ -70,6 +70,29 @@ class CollectorTests(unittest.TestCase):
                 c.collect()
             self.assertEqual(mocked.call_count, 1)
 
+    def test_agent_config(self):
+        cfg = c.agent_config(['arcane-web', 'sshd'], '/m.prom')
+        self.assertIn('"fail2ban_currently_banned_arcane_web": "arcane-web"', cfg)
+        self.assertIn('"fail2ban_failed_total_sshd": "sshd"', cfg)
+        self.assertIn('fail2ban_active_bans: "Aktive Sperren"', cfg)
+        self.assertEqual(cfg.count('path: "/m.prom"'), len(c.CHARTS))
+        self.assertEqual(cfg.count('counters: delta'), 2)
+        self.assertIn('Fail2ban Übersicht', cfg)
+        self.assertNotIn('\t', cfg)
+
+    def test_agent_config_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'config.yml'
+            with patch.object(c, 'status', return_value='Jail list:\tsshd, my jail\n'):
+                self.assertEqual(c.main(['--agent-config', str(path)]), 0)
+            text = path.read_text()
+            self.assertIn('"fail2ban_currently_failed_my_jail": "my jail"', text)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_series_key(self):
+        self.assertEqual(c.series_key('m', 'a-b..c'), 'm_a_b_c')
+        self.assertEqual(c.series_key('m', '--'), 'm')
+
     def test_escaping(self):
         self.assertEqual(c.label('a"b\\c\n'), 'a\\"b\\\\c\\n')
 

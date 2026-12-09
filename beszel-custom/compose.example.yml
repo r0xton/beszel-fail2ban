@@ -1,0 +1,39 @@
+# TEST-Instanz: Beszel mit Custom Metrics (PR henrygd/beszel#2562, Commit 9e25d0f).
+# Lokal gebaute Images aus /root/src/beszel-cm (Dockerfile.cm) - NICHT über Arcane aktualisieren.
+services:
+  beszel-cm:
+    image: beszel-cm:cm-9e25d0f
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      APP_URL: https://beszel-test.example.net
+      DISABLE_SSH: "true"
+    ports:
+      - "127.0.0.1:18091:8090"
+    volumes:
+      - ./hub-data:/beszel_data
+    networks:
+      - proxy
+
+  beszel-cm-agent:
+    image: beszel-cm-agent:cm-9e25d0f
+    pull_policy: never
+    restart: unless-stopped
+    hostname: docker01
+    network_mode: host
+    environment:
+      HUB_URL: http://127.0.0.1:18091
+      DISABLE_SSH: "true"
+      KEY_FILE: /run/secrets/beszel-key
+      TOKEN_FILE: /run/secrets/beszel-token
+    volumes:
+      - ./agent-data:/var/lib/beszel-agent
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/beszel-fail2ban:/var/lib/beszel-fail2ban:ro
+      - ./secrets/agent-key:/run/secrets/beszel-key:ro
+      - ./secrets/agent-token:/run/secrets/beszel-token:ro
+
+networks:
+  proxy:
+    external: true
+    name: caddy-proxy

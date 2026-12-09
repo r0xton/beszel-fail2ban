@@ -1,4 +1,4 @@
-# Beszel Fail2ban Collector v0.3 – Proxmox mit Docker-VM
+# Beszel Fail2ban Collector v0.4 – Proxmox mit Docker-VM
 
 ## Architektur und Status
 
@@ -6,7 +6,8 @@
 - Docker-VM: bestehender Docker-Agent; der Hub bleibt an seinem bisherigen Standort.
 - Beide Agenten werden als getrennte Systeme am selben Hub registriert. Keine VM-Freigaben, kein zusätzlicher Metrics-HTTP-Port, kein Fail2ban-Socket im Gast.
 - Stand 09.12.2026: stabile Beszel-Version 0.21.2; der Custom-Metrics-PR https://github.com/henrygd/beszel/pull/2562 ist offen. Die Metriken können bereits lokal erfasst werden; Diagramme benötigen einen kompatiblen Agenten UND Hub. Dieses Paket enthält keine Beszel-Binaries.
-- 13 Python-Tests mit simulierten Daten und Shell-Syntaxprüfung bestanden. Kein realer Proxmox-/Fail2ban-/Beszel-End-to-End-Test.
+- 16 Python-Tests mit simulierten Daten bestanden. Seit v0.4 Ende-zu-Ende getestet (09.12.2026) auf einem Debian-Docker-Host mit Fail2ban: Collector → Custom-Build von PR #2562 (Commit 9e25d0f) → Diagramme in einer separaten Test-Instanz des Hubs.
+- Neu in v0.4: `--agent-config` erzeugt die Agent-Konfiguration mit lesbaren Legendennamen je Jail; Dockerfile und Compose-Vorlage für den Custom-Build unter `beszel-custom/`.
 
 ## 1. Nativen Agenten installieren (stabil, unabhängig vom Collector)
 
@@ -67,6 +68,28 @@ Der Makefile-Entwurf erzeugt `build/beszel-agent_linux_amd64` und `build/beszel_
 Beispiel `config.native.example.yml` ist für den nativen Agenten auf dem Fail2ban-Host vorgesehen. Für den Test kann der Pfad auf eine lokale Testdatei geändert werden. Beispielkonfiguration erst anwenden, wenn kompatible Binaries vorliegen. Das normale Agent-Datenverzeichnis ist meist `/var/lib/beszel-agent`; die PR-Version liest daraus `config.yml` oder den Pfad aus `CONFIG`. Bei vorhandener Konfiguration die Quellen integrieren, nicht überschreiben. Alternativ `agent-config.example.conf` als systemd-Drop-in nutzen und die YAML-Datei unter dem darin angegebenen Pfad ablegen, sofern keine anderen CONFIG-Einstellungen verloren gehen.
 
 Dokumentationsentwurf: https://github.com/juliolins/beszel-docs/blob/custom-metrics/en/guide/custom-metrics.md. Die Quellen verwenden unterschiedliche Include-Filter für getrennte Charts; die genaue Darstellung ist noch nicht getestet. `max_series: 128` reicht für 3 globale + 4 Serien je Jail (bis 31 Jails); PR-Maximum 256. Die Datei sollte nach spätestens 90 Sekunden ohne Aktualisierung als veraltet gelten. Kein Mount in der VM erforderlich.
+
+## 3a. Custom-Build als Docker-Test-Instanz (v0.4, erprobt)
+
+Wenn Fail2ban direkt auf dem Docker-Host läuft, lässt sich der PR als eigener Hub und Agent in Docker betreiben, getrennt vom Produktions-Hub:
+
+```sh
+git clone --branch custom-metrics --single-branch https://github.com/juliolins/beszel.git beszel-cm
+cp beszel-custom/Dockerfile.cm beszel-cm/ && cd beszel-cm
+git rev-parse --short HEAD   # Tag entsprechend anpassen
+docker build -f Dockerfile.cm --target hub   -t beszel-cm:cm-9e25d0f .
+docker build -f Dockerfile.cm --target agent -t beszel-cm-agent:cm-9e25d0f .
+```
+
+Das Dockerfile baut die Web-Oberfläche mit Bun, führt die Go-Tests der betroffenen Pakete aus und erzeugt Hub- und Agent-Image (scratch). `beszel-custom/compose.example.yml` startet beide; der Agent liest `/var/lib/beszel-fail2ban` schreibgeschützt und verbindet sich per WebSocket. Für die Anmeldung des Agenten einen permanenten Universal Token (Collection `universal_tokens`) anlegen; der Hub erstellt das System beim ersten Kontakt. Den öffentlichen Hub-Schlüssel liefert `ssh-keygen -y -f hub-data/id_ed25519`.
+
+Agent-Konfiguration mit Legendennamen für die aktuellen Jails erzeugen (bei neuen oder entfernten Jails erneut ausführen, der Agent lädt sie ohne Neustart):
+
+```sh
+python3 /usr/local/libexec/beszel-fail2ban.py --agent-config /PFAD/agent-data/config.yml
+```
+
+Der Agent identifiziert eine neue Messung anhand der Änderungszeit der Datei. Die Counter `fail2ban_*_total` werden mit `counters: delta` als Zuwachs je Messintervall angezeigt. Bekannt: Der PR-Test `TestCustomMetricsCountersPerInterval` scheitert auf Linux-Dateisystemen mit grober mtime-Auflösung, weil er die Datei mehrmals innerhalb weniger Millisekunden schreibt; für Producer mit Sekundenabstand ohne Bedeutung.
 
 ## 4. Metriken und Bedeutung
 
