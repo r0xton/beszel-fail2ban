@@ -24,7 +24,69 @@ def jail(banned, failed, total_banned, total_failed):
 '''
 
 
+class FakeReader:
+    DB = {'192.0.2.2': 'CN', '192.0.2.3': 'CN', '198.51.100.1': 'US', '203.0.113.9': 'RU'}
+
+    def get(self, ip):
+        code = self.DB.get(ip)
+        return {'country': {'iso_code': code, 'names': {'de': code + '-de'}}} if code else None
+
+    def __iter__(self):
+        return iter([(None, self.get(ip)) for ip in self.DB] + [(None, None)])
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def jail_ips(*ips):
+    return jail(len(ips), 0, len(ips), 0).replace('Banned IP list: 192.0.2.2', 'Banned IP list:\t' + ' '.join(ips))
+
+
 class CollectorTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(c, 'open_geoip', return_value=None)
+        self.open_geoip = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_geo_counts_distinct_ips(self):
+        self.open_geoip.return_value = FakeReader()
+        out_a = jail_ips('192.0.2.2', '192.0.2.3', '10.0.0.1')
+        out_b = jail_ips('192.0.2.2', '198.51.100.1', 'not-an-ip')
+        with patch.object(c, 'status', side_effect=['Jail list: a, b', out_a, out_b]):
+            output = c.collect()
+        self.assertIn('fail2ban_banned_ips 4\n', output)
+        self.assertIn('fail2ban_geoip_available 1\n', output)
+        self.assertIn('fail2ban_banned_ips_by_country{country="CN"} 2\n', output)
+        self.assertIn('fail2ban_banned_ips_by_country{country="US"} 1\n', output)
+        self.assertIn('fail2ban_banned_ips_by_country{country="unknown"} 1\n', output)
+        for ip in ('192.0.2.2', '10.0.0.1', '198.51.100.1'):
+            self.assertNotIn(ip, output)
+
+    def test_geo_unavailable(self):
+        with patch.object(c, 'status', side_effect=['Jail list: a', jail_ips('192.0.2.2')]):
+            output = c.collect()
+        self.assertIn('fail2ban_geoip_available 0\n', output)
+        self.assertIn('fail2ban_banned_ips 1\n', output)
+        self.assertNotIn('by_country', output)
+
+    def test_geo_top_and_other(self):
+        reader = FakeReader()
+        counts = c.country_counts(['192.0.2.2', '192.0.2.3', '198.51.100.1', '203.0.113.9', '10.1.1.1'], reader, top=1)
+        self.assertEqual(counts, {'CN': 2, 'other': 2, 'unknown': 1})
+
+    def test_country_names(self):
+        self.open_geoip.return_value = FakeReader()
+        self.assertEqual(c.country_names(), {'CN': 'CN-de', 'US': 'US-de', 'RU': 'RU-de'})
+
+    def test_agent_config_countries(self):
+        cfg = c.agent_config(['sshd'], countries={'CN': 'China'})
+        self.assertIn('"fail2ban_banned_ips_by_country_CN": "China"', cfg)
+        self.assertIn('"fail2ban_banned_ips_by_country_other": "Andere Länder"', cfg)
+        self.assertIn('fail2ban_geoip_available: "GeoIP-Datenbank"', cfg)
+
     def test_two_jails(self):
         with patch.object(c, 'status', side_effect=['Jail list:\tsshd, nginx\n', jail(2, 1, 15, 20), jail(3, 5, 25, 50)]):
             output = c.collect()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Read-only Fail2ban status collector for Beszel custom metrics (v0.4)."""
+"""Read-only Fail2ban status collector for Beszel custom metrics (v0.5)."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -18,19 +19,27 @@ FIELDS = (
 )
 CLIENT = '/usr/bin/fail2ban-client'
 METRICS_PATH = '/var/lib/beszel-fail2ban/metrics.prom'
+GEOIP_DB = '/var/lib/beszel-fail2ban/geoip/dbip-country-lite.mmdb'
+GEOIP_TOP = 10          # countries charted individually; the rest is summed as "other"
+GEO_METRIC = 'fail2ban_banned_ips_by_country'
+GEO_SPECIAL = {'other': 'Andere Länder', 'unknown': 'Unbekannt/privat'}
 # Charts for the Beszel agent's metrics: section (PR henrygd/beszel#2562):
 # (metrics, chart title, description, counters mode).
 CHARTS = (
-    (['fail2ban_collection_success'], 'Fail2ban Collector', '1 = alle Jails erfolgreich abgefragt', None),
-    (['fail2ban_jails', 'fail2ban_active_bans'], 'Fail2ban Übersicht',
-     'Aktive Jails und Summe aktiver Sperren (keine eindeutigen IPs)', None),
+    (['fail2ban_collection_success', 'fail2ban_geoip_available'], 'Fail2ban Collector',
+     '1 = alle Jails abgefragt bzw. GeoIP-Datenbank geladen', None),
+    (['fail2ban_jails', 'fail2ban_active_bans', 'fail2ban_banned_ips'], 'Fail2ban Übersicht',
+     'Aktive Jails, Summe der Sperren aller Jails und eindeutig gesperrte IPs', None),
+    ([GEO_METRIC], 'Fail2ban – Gesperrte IPs nach Land',
+     f'Eindeutige aktiv gesperrte IPs, Top {GEOIP_TOP} Länder. IP Geolocation by DB-IP (CC BY 4.0)', None),
     (['fail2ban_currently_banned'], 'Fail2ban – Aktive Sperren je Jail', 'Aktuell gesperrte Adressen', None),
     (['fail2ban_currently_failed'], 'Fail2ban – Aktuelle Fehlversuche je Jail', 'Fehlversuche im findtime-Fenster', None),
     (['fail2ban_banned_total'], 'Fail2ban – Neue Sperren je Jail', 'Zuwachs zwischen zwei Abfragen', 'delta'),
     (['fail2ban_failed_total'], 'Fail2ban – Neue Fehlversuche je Jail', 'Zuwachs zwischen zwei Abfragen', 'delta'),
 )
-GLOBAL_NAMES = {'fail2ban_collection_success': 'Erfolg', 'fail2ban_jails': 'Aktive Jails',
-                'fail2ban_active_bans': 'Aktive Sperren'}
+GLOBAL_NAMES = {'fail2ban_collection_success': 'Erfolg', 'fail2ban_geoip_available': 'GeoIP-Datenbank',
+                'fail2ban_jails': 'Aktive Jails', 'fail2ban_active_bans': 'Aktive Sperren',
+                'fail2ban_banned_ips': 'Gesperrte IPs (eindeutig)'}
 
 
 def metric(name, kind, help_text, samples):
@@ -66,7 +75,51 @@ def jail_list(deadline):
     return jails
 
 
-def collect():
+def open_geoip(path=GEOIP_DB):
+    """Return a MaxMind DB reader, or None if the module or database is unavailable."""
+    try:
+        import maxminddb
+        return maxminddb.open_database(str(path))
+    except Exception:  # ImportError, OSError, InvalidDatabaseError (ValueError)
+        return None
+
+
+def country_of(reader, ip):
+    try:
+        record = reader.get(ip)
+    except ValueError:
+        return 'unknown'
+    code = ((record or {}).get('country') or {}).get('iso_code')
+    return code if isinstance(code, str) and re.fullmatch(r'[A-Z]{2}', code) else 'unknown'
+
+
+def country_counts(ips, reader, top=GEOIP_TOP):
+    """Count IPs per ISO country code: the top countries, the rest as "other"."""
+    counts = {}
+    for ip in ips:
+        country = country_of(reader, ip)
+        counts[country] = counts.get(country, 0) + 1
+    ranked = sorted((c for c in counts if c not in GEO_SPECIAL), key=lambda c: (-counts[c], c))
+    result = {c: counts[c] for c in ranked[:top]}
+    if ranked[top:]:
+        result['other'] = sum(counts[c] for c in ranked[top:])
+    if 'unknown' in counts:
+        result['unknown'] = counts['unknown']
+    return result
+
+
+def banned_ips(output):
+    match = re.search(r'Banned IP list:[ \t]*([^\r\n]*)', output)
+    ips = set()
+    for token in (match.group(1).split() if match else ()):
+        try:
+            ips.add(str(ipaddress.ip_address(token)))
+        except ValueError:
+            pass  # e.g. a network or hostname: not counted
+    return ips
+
+
+def collect(geoip_path=GEOIP_DB):
     deadline = time.monotonic() + 20
     jails = jail_list(deadline)
     lines = health(True)
@@ -74,10 +127,12 @@ def collect():
                     [f'fail2ban_jails {len(jails)}'])
     samples = {name: [] for _, name, _, _ in FIELDS}
     active = 0
+    ips = set()
     for jail in jails:
         if jail.startswith('-'):
             raise ValueError(f'Unsupported jail name: {jail}')
         output = status(jail, deadline=deadline)
+        ips |= banned_ips(output)
         for field, name, _, _ in FIELDS:
             match = re.search(re.escape(field) + r':[ \t]*(\d+)[ \t]*\r?$', output, re.M)
             if match is None:
@@ -92,6 +147,18 @@ def collect():
     for _, name, kind, help_text in FIELDS:
         if samples[name]:
             lines += metric(name, kind, help_text, samples[name])
+    # Country counts only; IP addresses are never written.
+    lines += metric('fail2ban_banned_ips', 'gauge', 'Distinct IPs currently banned in any jail.',
+                    [f'fail2ban_banned_ips {len(ips)}'])
+    reader = open_geoip(geoip_path)
+    lines += metric('fail2ban_geoip_available', 'gauge', 'Whether the GeoIP country database could be opened.',
+                    [f'fail2ban_geoip_available {int(reader is not None)}'])
+    if reader is not None:
+        with reader:
+            geo = country_counts(ips, reader)
+        if geo:
+            lines += metric(GEO_METRIC, 'gauge', 'Distinct banned IPs per country (DB-IP Lite).',
+                            [f'{GEO_METRIC}{{country="{c}"}} {n}' for c, n in geo.items()])
     return '\n'.join(lines) + '\n'
 
 
@@ -101,13 +168,29 @@ def series_key(name, label_value):
     return f'{name}_{value}' if value else name
 
 
-def agent_config(jails, metrics_path=METRICS_PATH):
-    """Return a Beszel agent config.yml (metrics: section) with legend names per jail."""
+def country_names(path=GEOIP_DB):
+    """Map ISO codes to German country names from the database (takes a few seconds)."""
+    reader = open_geoip(path)
+    names = {}
+    if reader is None:
+        return names
+    with reader:
+        for _, record in reader:
+            country = (record or {}).get('country') or {}
+            code, n = country.get('iso_code'), country.get('names') or {}
+            if code and code not in names:
+                names[code] = n.get('de') or n.get('en') or code
+    return names
+
+
+def agent_config(jails, metrics_path=METRICS_PATH, countries=None):
+    """Return a Beszel agent config.yml (metrics: section) with legend names per jail and country."""
+    countries = {**(countries or {}), **GEO_SPECIAL}
     q = json.dumps  # JSON strings are valid YAML scalars
     per_jail = {name for _, name, _, _ in FIELDS}
     lines = ['# Generated by beszel-fail2ban.py --agent-config; re-run when jails change.',
              '# Beszel custom metrics (PR henrygd/beszel#2562).', 'metrics:',
-             f'  max_series: {min(256, 3 + 4 * len(jails) + 16)}', '  sources:']
+             f'  max_series: {min(256, 5 + 4 * len(jails) + GEOIP_TOP + 2 + 16)}', '  sources:']
     for names, title, description, counters in CHARTS:
         lines += [f'    - path: {q(metrics_path)}', '      max_age: 90s',
                   f'      include: [{", ".join(names)}]']
@@ -118,6 +201,9 @@ def agent_config(jails, metrics_path=METRICS_PATH):
         for name in names:
             if name in per_jail:
                 lines += [f'        {q(series_key(name, j))}: {q(j, ensure_ascii=False)}' for j in jails]
+            elif name == GEO_METRIC:
+                lines += [f'        {q(series_key(name, c))}: {q(n, ensure_ascii=False)}'
+                          for c, n in sorted(countries.items())]
             else:
                 lines.append(f'        {name}: {q(GLOBAL_NAMES[name], ensure_ascii=False)}')
     return '\n'.join(lines) + '\n'
@@ -144,10 +230,11 @@ def main(argv=None):
     parser.add_argument('--agent-config', metavar='PATH',
                         help='Write a Beszel agent config.yml for the current jails to PATH (- = stdout) and exit')
     parser.add_argument('--metrics-path', default=METRICS_PATH, help='Metrics file path used in --agent-config')
+    parser.add_argument('--geoip-db', default=GEOIP_DB, help='DB-IP/MaxMind country database (.mmdb)')
     args = parser.parse_args(argv)
     if args.agent_config:
         try:
-            data = agent_config(jail_list(time.monotonic() + 10), args.metrics_path)
+            data = agent_config(jail_list(time.monotonic() + 10), args.metrics_path, country_names(args.geoip_db))
             if args.agent_config == '-':
                 sys.stdout.write(data)
             else:
@@ -158,7 +245,7 @@ def main(argv=None):
         return 0
     result = 0
     try:
-        data = collect()
+        data = collect(args.geoip_db)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'Fail2ban collection failed: {exc}', file=sys.stderr)
         # Never publish fabricated zero counts or keep old counts on a known failure.

@@ -1,4 +1,4 @@
-# Beszel Fail2ban Collector v0.4 – Proxmox mit Docker-VM
+# Beszel Fail2ban Collector v0.5 – Proxmox mit Docker-VM
 
 ## Architektur und Status
 
@@ -6,7 +6,8 @@
 - Docker-VM: bestehender Docker-Agent; der Hub bleibt an seinem bisherigen Standort.
 - Beide Agenten werden als getrennte Systeme am selben Hub registriert. Keine VM-Freigaben, kein zusätzlicher Metrics-HTTP-Port, kein Fail2ban-Socket im Gast.
 - Stand 09.12.2026: stabile Beszel-Version 0.21.2; der Custom-Metrics-PR https://github.com/henrygd/beszel/pull/2562 ist offen. Die Metriken können bereits lokal erfasst werden; Diagramme benötigen einen kompatiblen Agenten UND Hub. Dieses Paket enthält keine Beszel-Binaries.
-- 16 Python-Tests mit simulierten Daten bestanden. Seit v0.4 Ende-zu-Ende getestet (09.12.2026) auf einem Debian-Docker-Host mit Fail2ban: Collector → Custom-Build von PR #2562 (Commit 9e25d0f) → Diagramme in einer separaten Test-Instanz des Hubs.
+- 21 Python-Tests mit simulierten Daten bestanden. Seit v0.4 Ende-zu-Ende getestet (09.12.2026) auf einem Debian-Docker-Host mit Fail2ban: Collector → Custom-Build von PR #2562 (Commit 9e25d0f) → Diagramme in einer separaten Test-Instanz des Hubs.
+- Neu in v0.5: Herkunft der gesperrten IPs nach Land (GeoIP, lokal mit DB-IP Lite), siehe Abschnitt 4a.
 - Neu in v0.4: `--agent-config` erzeugt die Agent-Konfiguration mit lesbaren Legendennamen je Jail; Dockerfile und Compose-Vorlage für den Custom-Build unter `beszel-custom/`.
 
 ## 1. Nativen Agenten installieren (stabil, unabhängig vom Collector)
@@ -39,7 +40,7 @@ systemctl is-active beszel-fail2ban.timer
 python3 /usr/local/libexec/beszel-fail2ban-check.py
 ```
 
-Der Installer aktualisiert auch v0.2 an denselben Pfaden. Die Fail2ban-Konfiguration und Beszel-Daten werden nicht geändert. Der Collector läuft als root, um den vorhandenen lokalen Fail2ban-Socket abzufragen, führt nur status-Abfragen aus und ist durch systemd eingeschränkt. Die Datei wird atomar ersetzt, enthält keine IP-Adressen und ist lokal lesbar (0644). Bei Fehlern wird nur `fail2ban_collection_success 0` geschrieben, keine falschen Nullwerte. Der Timer plant einen neuen Lauf 30 Sekunden nach Ende des letzten Laufs.
+Für GeoIP vorher `apt install python3-maxminddb` (Debian/Proxmox). Der Installer richtet dann zusätzlich den monatlichen Datenbank-Download ein; ohne das Modul läuft alles andere unverändert. Der Installer aktualisiert auch v0.2–v0.4 an denselben Pfaden. Die Fail2ban-Konfiguration und Beszel-Daten werden nicht geändert. Der Collector läuft als root, um den vorhandenen lokalen Fail2ban-Socket abzufragen, führt nur status-Abfragen aus und ist durch systemd eingeschränkt. Die Datei wird atomar ersetzt, enthält keine IP-Adressen und ist lokal lesbar (0644). Bei Fehlern wird nur `fail2ban_collection_success 0` geschrieben, keine falschen Nullwerte. Der Timer plant einen neuen Lauf 30 Sekunden nach Ende des letzten Laufs.
 
 Wenn der offizielle Agent mit dem Standardbenutzer `beszel` läuft:
 
@@ -101,17 +102,31 @@ Der Agent identifiziert eine neue Messung anhand der Änderungszeit der Datei. D
 
 Der normale Agent kann bereits systemd-Dienststatus für Fail2ban anzeigen. Dies ersetzt nicht die geplanten numerischen Charts.
 
+## 4a. Herkunft nach Land (GeoIP, ab v0.5)
+
+- `fail2ban_banned_ips`: eindeutige, aktuell gesperrte IPs über alle Jails (eine IP in `sshd` und `recidive` zählt einmal).
+- `fail2ban_banned_ips_by_country{country="CN"}`: dieselben IPs nach Land (ISO-Code), die 10 häufigsten Länder einzeln, der Rest als `other`, nicht zuordenbare/private Adressen als `unknown`.
+- `fail2ban_geoip_available`: 1, wenn die Länderdatenbank geöffnet werden konnte. Fehlt sie, fehlen nur die Länderwerte; `fail2ban_collection_success` bleibt davon unberührt.
+
+Die IPs stammen aus der `Banned IP list` der ohnehin abgefragten Jail-Status. Die Zuordnung erfolgt lokal mit der Datenbank „IP to Country Lite“ von DB-IP (`/var/lib/beszel-fail2ban/geoip/dbip-country-lite.mmdb`); es werden keine IPs an Dritte gesendet und keine IPs in die Metrikdatei geschrieben. Aktualisierung: `beszel-fail2ban-geoip.timer` (monatlich am 3., Download von download.db-ip.com, Prüfung vor dem atomaren Austausch). Manuell: `systemctl start beszel-fail2ban-geoip.service`.
+
+`--agent-config` trägt deutsche Ländernamen aus der Datenbank als Legendennamen ein (Laufzeit ca. 10–15 s). Es zählen nur aktive Sperren; Auswertungen über längere Zeiträume (z. B. „letzte 7 Tage nach Land“) zeigt der Beszel-Verlauf dieser Werte, nicht die Fail2ban-Historie.
+
+IP Geolocation by [DB-IP](https://db-ip.com), lizenziert unter [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## 5. Entfernen
 
 Als root auf Proxmox:
 
 ```sh
-systemctl disable --now beszel-fail2ban.timer
-systemctl stop beszel-fail2ban.service
+systemctl disable --now beszel-fail2ban.timer beszel-fail2ban-geoip.timer
+systemctl stop beszel-fail2ban.service beszel-fail2ban-geoip.service
 rm /etc/systemd/system/beszel-fail2ban.service /etc/systemd/system/beszel-fail2ban.timer
+rm -f /etc/systemd/system/beszel-fail2ban-geoip.service /etc/systemd/system/beszel-fail2ban-geoip.timer
 systemctl daemon-reload
 rm -f /usr/local/libexec/beszel-fail2ban.py /usr/local/libexec/beszel-fail2ban-check.py
-rm -f /var/lib/beszel-fail2ban/metrics.prom
+rm -f /usr/local/libexec/beszel-fail2ban-geoip-update.sh
+rm -rf /var/lib/beszel-fail2ban
 ```
 
 Nur selbst hinzugefügte Metrikquellen/Drop-ins aus dem Agenten entfernen, falls verwendet, und diesen neu starten. Den nativen Agenten für Host-Monitoring behalten. Fail2ban und Docker bleiben unverändert.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Monthly DB-IP country database update for beszel-fail2ban
+
+[Timer]
+OnCalendar=*-*-03 04:00
+RandomizedDelaySec=2h
+Persistent=true
+Unit=beszel-fail2ban-geoip.service
+
+[Install]
+WantedBy=timers.target

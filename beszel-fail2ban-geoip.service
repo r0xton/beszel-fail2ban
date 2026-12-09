@@ -1,0 +1,19 @@
+[Unit]
+Description=Update DB-IP country database for beszel-fail2ban
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/beszel-fail2ban-geoip-update.sh
+StateDirectory=beszel-fail2ban
+StateDirectoryMode=0755
+UMask=0022
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
