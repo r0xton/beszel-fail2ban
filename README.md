@@ -1,15 +1,96 @@
-# Beszel Fail2ban Collector v0.5.1 – Proxmox mit Docker-VM
+<div align="center">
 
-## Architektur und Status
+# 🛡️ Beszel Fail2ban Collector
 
-- Proxmox-Host: Fail2ban, Python-Collector (systemd-Timer), nativer Beszel-Agent.
-- Docker-VM: bestehender Docker-Agent; der Hub bleibt an seinem bisherigen Standort.
+**Fail2ban-Metriken als Diagramme in [Beszel](https://beszel.dev): read-only, ohne zusätzlichen Port und ohne IPs in der Metrikdatei.**
+
+![Version](https://img.shields.io/badge/version-0.5.1-5b8def?style=flat-square)
+![Python](https://img.shields.io/badge/python-%E2%89%A53.8-3776ab?style=flat-square&logo=python&logoColor=white)
+![systemd](https://img.shields.io/badge/systemd-timer-3fbfa0?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-21%20bestanden-3fbf7f?style=flat-square)
+![Beszel](https://img.shields.io/badge/Beszel-Custom%20Metrics%20(PR%20%232562)-e0a33a?style=flat-square)
+
+<img src="docs/mockup.svg" alt="Mockup: Beszel-Dashboard mit aktiven Sperren je Jail, gesperrten IPs nach Land und neuen Sperren je Messintervall" width="100%">
+
+<sub>Mockup mit Beispieldaten. Die Diagramme benötigen einen Beszel-Build mit Custom Metrics (siehe <a href="#3-experimentelle-diagramme-nicht-auf-dem-produktions-hub">Abschnitt 3</a>).</sub>
+
+</div>
+
+---
+
+## ✨ Funktionen
+
+| | |
+|---|---|
+| 📊 **Metriken je Jail** | Aktive Sperren, Fehlversuche und kumulative Zähler für jedes Jail |
+| 🌍 **Herkunft nach Land** | Eindeutige gesperrte IPs nach Land, lokal per GeoIP (DB-IP Lite), ohne Daten an Dritte |
+| 🔒 **Read-only und abgesichert** | Nur `fail2ban-client status`-Abfragen, systemd-Sandbox, keine IP-Adressen in der Metrikdatei |
+| ⚙️ **Agent-Konfiguration auf Knopfdruck** | `--agent-config` erzeugt die Beszel-Konfiguration mit lesbaren Legendennamen |
+| 🐳 **Docker-Vorlage** | Dockerfile und Compose-Datei für den Custom-Build, Docker-Zugriff nur über einen lesenden Socket-Proxy |
+| ✅ **Robust** | Atomares Schreiben, bei Fehlern `fail2ban_collection_success 0` statt falscher Nullwerte |
+
+## 🧭 Architektur
+
+```text
+┌──────────────────────── Proxmox-Host ────────────────────────┐
+│  Fail2ban ──status──▶ beszel-fail2ban.py (systemd-Timer)     │
+│                           │ schreibt atomar                  │
+│                           ▼                                  │
+│              /var/lib/beszel-fail2ban/metrics                │
+│                           │ liest                            │
+│                           ▼                                  │
+│                  nativer Beszel-Agent ───────────┐           │
+└──────────────────────────────────────────────────│───────────┘
+                                                   │ WebSocket
+┌──────────── Docker-VM ────────────┐              ▼
+│  Docker-Agent ─────────────────────────────▶  Beszel-Hub
+└───────────────────────────────────┘
+```
+
+- **Proxmox-Host:** Fail2ban, Python-Collector (systemd-Timer), nativer Beszel-Agent.
+- **Docker-VM:** bestehender Docker-Agent; der Hub bleibt an seinem bisherigen Standort.
 - Beide Agenten werden als getrennte Systeme am selben Hub registriert. Keine VM-Freigaben, kein zusätzlicher Metrics-HTTP-Port, kein Fail2ban-Socket im Gast.
-- Stand 09.12.2026: stabile Beszel-Version 0.21.2; der Custom-Metrics-PR https://github.com/henrygd/beszel/pull/2562 ist offen. Die Metriken können bereits lokal erfasst werden; Diagramme benötigen einen kompatiblen Agenten UND Hub. Dieses Paket enthält keine Beszel-Binaries.
+
+## 📌 Status
+
+> [!NOTE]
+> Stand 09.12.2026: stabile Beszel-Version 0.21.2. Der Custom-Metrics-PR [henrygd/beszel#2562](https://github.com/henrygd/beszel/pull/2562) ist offen. Die Metriken können bereits lokal erfasst werden; **Diagramme benötigen einen kompatiblen Agenten UND Hub.** Dieses Paket enthält keine Beszel-Binaries.
+
 - 21 Python-Tests mit simulierten Daten bestanden. Seit v0.4 Ende-zu-Ende getestet (09.12.2026) auf einem Debian-Docker-Host mit Fail2ban: Collector → Custom-Build von PR #2562 (Commit 9e25d0f) → Diagramme in einer separaten Test-Instanz des Hubs.
-- Neu in v0.5.1: Compose-Vorlage gehärtet: Der Agent spricht Docker nur noch über einen lesenden `docker-socket-proxy` an (kein `docker.sock`-Mount mehr), der Hub hängt in einem eigenen Proxy-Netz `beszel-proxy` statt in einem mit anderen Diensten geteilten Netz. Collector-Code unverändert.
-- Neu in v0.5: Herkunft der gesperrten IPs nach Land (GeoIP, lokal mit DB-IP Lite), siehe Abschnitt 4a.
-- Neu in v0.4: `--agent-config` erzeugt die Agent-Konfiguration mit lesbaren Legendennamen je Jail; Dockerfile und Compose-Vorlage für den Custom-Build unter `beszel-custom/`.
+
+<details>
+<summary><b>Änderungen je Version</b></summary>
+
+- **v0.5.1:** Compose-Vorlage gehärtet: Der Agent spricht Docker nur noch über einen lesenden `docker-socket-proxy` an (kein `docker.sock`-Mount mehr), der Hub hängt in einem eigenen Proxy-Netz `beszel-proxy` statt in einem mit anderen Diensten geteilten Netz. Collector-Code unverändert.
+- **v0.5:** Herkunft der gesperrten IPs nach Land (GeoIP, lokal mit DB-IP Lite), siehe [Abschnitt 4a](#4a-herkunft-nach-land-geoip-ab-v05).
+- **v0.4:** `--agent-config` erzeugt die Agent-Konfiguration mit lesbaren Legendennamen je Jail; Dockerfile und Compose-Vorlage für den Custom-Build unter `beszel-custom/`.
+
+</details>
+
+## 🚀 Schnellstart
+
+Als root auf dem Fail2ban-Host, im Repo-Verzeichnis:
+
+```sh
+apt install python3-maxminddb   # optional, für GeoIP
+python3 -m unittest -v test_collector test_check_metrics
+sh ./install.sh
+python3 /usr/local/libexec/beszel-fail2ban-check.py
+```
+
+Details und Voraussetzungen stehen in den folgenden Abschnitten.
+
+## 📚 Inhalt
+
+1. [Nativen Agenten installieren](#1-nativen-agenten-installieren-stabil-unabhängig-vom-collector)
+2. [Collector installieren/aktualisieren](#2-collector-direkt-auf-proxmox-installierenaktualisieren)
+3. [Experimentelle Diagramme](#3-experimentelle-diagramme-nicht-auf-dem-produktions-hub)
+   - [3a. Custom-Build als Docker-Test-Instanz](#3a-custom-build-als-docker-test-instanz-v04-erprobt)
+4. [Metriken und Bedeutung](#4-metriken-und-bedeutung)
+   - [4a. Herkunft nach Land (GeoIP)](#4a-herkunft-nach-land-geoip-ab-v05)
+5. [Entfernen](#5-entfernen)
+
+---
 
 ## 1. Nativen Agenten installieren (stabil, unabhängig vom Collector)
 
@@ -55,6 +136,9 @@ Bei Fehlern: `journalctl -u beszel-fail2ban.service -n 30 --no-pager`.
 
 ## 3. Experimentelle Diagramme (NICHT auf dem Produktions-Hub)
 
+> [!WARNING]
+> Der offene PR ist kein offizieller Release. Nur in einer separaten Test-Instanz mit eigener Datenbank und eigenen Tokens verwenden.
+
 Zunächst in separater Test-VM mit eigener Beszel-Datenbank und eigenen Tokens testen. Der offene PR ist kein offizieller Release. Den Quellcode vor dem Build prüfen. Auf einer Build-VM mit Git, Make, Go in der vom go.mod verlangten Version und Bun oder Node/npm:
 
 ```sh
@@ -95,19 +179,25 @@ Der Agent identifiziert eine neue Messung anhand der Änderungszeit der Datei. D
 
 ## 4. Metriken und Bedeutung
 
-- `fail2ban_collection_success`: 1 bei vollständiger Abfrage, 0 bei erkanntem Fehler, fehlend bei veralteter Datei.
-- `fail2ban_jails`: Zahl der aktiven Jails.
-- `fail2ban_active_bans`: Summe aktiver Sperren, keine eindeutigen IPs.
-- `fail2ban_currently_banned`, `fail2ban_currently_failed`: Werte pro Jail.
-- `fail2ban_banned_total`, `fail2ban_failed_total`: kumulative Jail-Zähler, können sich zurücksetzen. Rohwerte sind keine Tagesstatistik; langfristige Beszel-Rollups mitteln Werte. IP-Listen, GeoIP und exakte Tageszahlen aus Logs sind nicht implementiert.
+| Metrik | Bedeutung |
+|---|---|
+| `fail2ban_collection_success` | 1 bei vollständiger Abfrage, 0 bei erkanntem Fehler, fehlend bei veralteter Datei |
+| `fail2ban_jails` | Zahl der aktiven Jails |
+| `fail2ban_active_bans` | Summe aktiver Sperren, keine eindeutigen IPs |
+| `fail2ban_currently_banned`, `fail2ban_currently_failed` | Werte pro Jail |
+| `fail2ban_banned_total`, `fail2ban_failed_total` | kumulative Jail-Zähler, können sich zurücksetzen |
+
+Rohwerte der Zähler sind keine Tagesstatistik; langfristige Beszel-Rollups mitteln Werte. IP-Listen und exakte Tageszahlen aus Logs sind nicht implementiert.
 
 Der normale Agent kann bereits systemd-Dienststatus für Fail2ban anzeigen. Dies ersetzt nicht die geplanten numerischen Charts.
 
 ## 4a. Herkunft nach Land (GeoIP, ab v0.5)
 
-- `fail2ban_banned_ips`: eindeutige, aktuell gesperrte IPs über alle Jails (eine IP in `sshd` und `recidive` zählt einmal).
-- `fail2ban_banned_ips_by_country{country="CN"}`: dieselben IPs nach Land (ISO-Code), die 10 häufigsten Länder einzeln, der Rest als `other`, nicht zuordenbare/private Adressen als `unknown`.
-- `fail2ban_geoip_available`: 1, wenn die Länderdatenbank geöffnet werden konnte. Fehlt sie, fehlen nur die Länderwerte; `fail2ban_collection_success` bleibt davon unberührt.
+| Metrik | Bedeutung |
+|---|---|
+| `fail2ban_banned_ips` | eindeutige, aktuell gesperrte IPs über alle Jails (eine IP in `sshd` und `recidive` zählt einmal) |
+| `fail2ban_banned_ips_by_country{country="CN"}` | dieselben IPs nach Land (ISO-Code): die 10 häufigsten Länder einzeln, der Rest als `other`, nicht zuordenbare/private Adressen als `unknown` |
+| `fail2ban_geoip_available` | 1, wenn die Länderdatenbank geöffnet werden konnte. Fehlt sie, fehlen nur die Länderwerte; `fail2ban_collection_success` bleibt unberührt |
 
 Die IPs stammen aus der `Banned IP list` der ohnehin abgefragten Jail-Status. Die Zuordnung erfolgt lokal mit der Datenbank „IP to Country Lite“ von DB-IP (`/var/lib/beszel-fail2ban/geoip/dbip-country-lite.mmdb`); es werden keine IPs an Dritte gesendet und keine IPs in die Metrikdatei geschrieben. Aktualisierung: `beszel-fail2ban-geoip.timer` (monatlich am 3., Download von download.db-ip.com, Prüfung vor dem atomaren Austausch). Manuell: `systemctl start beszel-fail2ban-geoip.service`.
 
@@ -130,4 +220,9 @@ rm -f /usr/local/libexec/beszel-fail2ban-geoip-update.sh
 rm -rf /var/lib/beszel-fail2ban
 ```
 
-Nur selbst hinzugefügte Metrikquellen/Drop-ins aus dem Agenten entfernen, falls verwendet, und diesen neu starten. Den nativen Agenten für Host-Monitoring behalten. Fail2ban und Docker bleiben unverändert.
+> [!TIP]
+> Nur selbst hinzugefügte Metrikquellen/Drop-ins aus dem Agenten entfernen, falls verwendet, und diesen neu starten. Den nativen Agenten für Host-Monitoring behalten. Fail2ban und Docker bleiben unverändert.
+
+---
+
+<div align="center"><sub>IP Geolocation by <a href="https://db-ip.com">DB-IP</a> (CC BY 4.0) · Kein offizielles Beszel-Projekt</sub></div>
