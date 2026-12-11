@@ -1,12 +1,13 @@
-# TEST-Instanz: Beszel mit Custom Metrics (PR henrygd/beszel#2562, Commit 9e25d0f).
-# Lokal gebaute Images aus /root/src/beszel-cm (Dockerfile.cm) - NICHT über Arcane aktualisieren.
+# Beszel mit Custom Metrics (PR henrygd/beszel#2562, Commit 9e25d0f), Hub + Agent auf dem Docker-Host.
+# Lokal gebaute Images (Dockerfile.cm) - nicht über Arcane, Watchtower o. Ä. aktualisieren.
+# Seit v0.5.1: eigenes Proxy-Netz und Docker-Zugriff des Agenten nur über einen lesenden Socket-Proxy.
 services:
   beszel-cm:
     image: beszel-cm:cm-9e25d0f
     pull_policy: never
     restart: unless-stopped
     environment:
-      APP_URL: https://beszel-test.example.net
+      APP_URL: https://monitoring.example.net
       DISABLE_SSH: "true"
     ports:
       - "127.0.0.1:18091:8090"
@@ -15,25 +16,56 @@ services:
     networks:
       - proxy
 
+  # Der Agent bekommt keinen docker.sock: Ein ":ro"-Mount des Sockets schützt nicht,
+  # über ihn wäre die volle Docker-API (= root auf dem Host) erreichbar.
+  # Der Proxy lässt nur lesende Anfragen auf Container, Images, Info und Version durch.
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:3.4
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      VERSION: 1
+      IMAGES: 1   # der Agent fragt /images/<name>/json für Image-Infos ab
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:23750:2375"   # Agent läuft im Host-Netz
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - socket
+
   beszel-cm-agent:
     image: beszel-cm-agent:cm-9e25d0f
     pull_policy: never
     restart: unless-stopped
     hostname: docker01
     network_mode: host
+    depends_on:
+      - socket-proxy
     environment:
       HUB_URL: http://127.0.0.1:18091
       DISABLE_SSH: "true"
+      DOCKER_HOST: tcp://127.0.0.1:23750
       KEY_FILE: /run/secrets/beszel-key
       TOKEN_FILE: /run/secrets/beszel-token
     volumes:
       - ./agent-data:/var/lib/beszel-agent
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/beszel-fail2ban:/var/lib/beszel-fail2ban:ro
       - ./secrets/agent-key:/run/secrets/beszel-key:ro
       - ./secrets/agent-token:/run/secrets/beszel-token:ro
 
 networks:
+  # Eigenes Netz nur für Hub und Reverse Proxy (vorher anlegen: docker network create beszel-proxy).
+  # Kein gemeinsames Proxy-Netz mit anderen Diensten, sonst erreichen diese den Hub an der
+  # Zugriffsbeschränkung des Proxys vorbei.
   proxy:
     external: true
-    name: caddy-proxy
+    name: beszel-proxy
+  socket:

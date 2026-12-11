@@ -1,4 +1,4 @@
-# Beszel Fail2ban Collector v0.5 – Proxmox mit Docker-VM
+# Beszel Fail2ban Collector v0.5.1 – Proxmox mit Docker-VM
 
 ## Architektur und Status
 
@@ -7,6 +7,7 @@
 - Beide Agenten werden als getrennte Systeme am selben Hub registriert. Keine VM-Freigaben, kein zusätzlicher Metrics-HTTP-Port, kein Fail2ban-Socket im Gast.
 - Stand 09.12.2026: stabile Beszel-Version 0.21.2; der Custom-Metrics-PR https://github.com/henrygd/beszel/pull/2562 ist offen. Die Metriken können bereits lokal erfasst werden; Diagramme benötigen einen kompatiblen Agenten UND Hub. Dieses Paket enthält keine Beszel-Binaries.
 - 21 Python-Tests mit simulierten Daten bestanden. Seit v0.4 Ende-zu-Ende getestet (09.12.2026) auf einem Debian-Docker-Host mit Fail2ban: Collector → Custom-Build von PR #2562 (Commit 9e25d0f) → Diagramme in einer separaten Test-Instanz des Hubs.
+- Neu in v0.5.1: Compose-Vorlage gehärtet: Der Agent spricht Docker nur noch über einen lesenden `docker-socket-proxy` an (kein `docker.sock`-Mount mehr), der Hub hängt in einem eigenen Proxy-Netz `beszel-proxy` statt in einem mit anderen Diensten geteilten Netz. Collector-Code unverändert.
 - Neu in v0.5: Herkunft der gesperrten IPs nach Land (GeoIP, lokal mit DB-IP Lite), siehe Abschnitt 4a.
 - Neu in v0.4: `--agent-config` erzeugt die Agent-Konfiguration mit lesbaren Legendennamen je Jail; Dockerfile und Compose-Vorlage für den Custom-Build unter `beszel-custom/`.
 
@@ -82,7 +83,7 @@ docker build -f Dockerfile.cm --target hub   -t beszel-cm:cm-9e25d0f .
 docker build -f Dockerfile.cm --target agent -t beszel-cm-agent:cm-9e25d0f .
 ```
 
-Das Dockerfile baut die Web-Oberfläche mit Bun, führt die Go-Tests der betroffenen Pakete aus und erzeugt Hub- und Agent-Image (scratch). `beszel-custom/compose.example.yml` startet beide; der Agent liest `/var/lib/beszel-fail2ban` schreibgeschützt und verbindet sich per WebSocket. Für die Anmeldung des Agenten einen permanenten Universal Token (Collection `universal_tokens`) anlegen; der Hub erstellt das System beim ersten Kontakt. Den öffentlichen Hub-Schlüssel liefert `ssh-keygen -y -f hub-data/id_ed25519`.
+Das Dockerfile baut die Web-Oberfläche mit Bun, führt die Go-Tests der betroffenen Pakete aus und erzeugt Hub- und Agent-Image (scratch). `beszel-custom/compose.example.yml` startet beide; der Agent liest `/var/lib/beszel-fail2ban` schreibgeschützt und verbindet sich per WebSocket. Docker-Daten holt er über `DOCKER_HOST=tcp://127.0.0.1:23750` von einem `tecnativa/docker-socket-proxy`, der nur GET-Anfragen auf Container, Images, Info und Version erlaubt; ein `docker.sock:ro`-Mount wäre trotz `:ro` voller Zugriff auf die Docker-API. Hinweis: Auch über den Proxy sieht der Agent die Umgebungsvariablen der Container (`GET /containers/<id>/json`). Das Netz `beszel-proxy` vorher mit `docker network create beszel-proxy` anlegen und nur Hub und Reverse Proxy darin betreiben. Für die Anmeldung des Agenten einen permanenten Universal Token (Collection `universal_tokens`) anlegen; der Hub erstellt das System beim ersten Kontakt. Den öffentlichen Hub-Schlüssel liefert `ssh-keygen -y -f hub-data/id_ed25519`.
 
 Agent-Konfiguration mit Legendennamen für die aktuellen Jails erzeugen (bei neuen oder entfernten Jails erneut ausführen, der Agent lädt sie ohne Neustart):
 
