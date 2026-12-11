@@ -12,9 +12,9 @@
 ![Tests](https://img.shields.io/badge/tests-21%20bestanden-3fbf7f?style=flat-square)
 ![Beszel](https://img.shields.io/badge/Beszel-Custom%20Metrics%20(PR%20%232562)-e0a33a?style=flat-square)
 
-<img src="docs/mockup.de.svg" alt="Mockup: Beszel-Dashboard mit aktiven Sperren je Jail, gesperrten IPs nach Land und neuen Sperren je Messintervall" width="100%">
+<img src="docs/mockup.svg" alt="Mockup: vier Fail2ban-Liniendiagramme im Custom-Tab von Beszel" width="100%">
 
-<sub>Mockup mit Beispieldaten. Die Diagramme benötigen einen Beszel-Build mit Custom Metrics (siehe <a href="#3-experimentelle-diagramme-nicht-auf-dem-produktions-hub">Abschnitt 3</a>).</sub>
+<sub>Mockup mit Beispieldaten im Stil der Custom-Diagramme aus PR #2562: 4 der 7 Diagramme, Titel und Legenden so, wie <code>--agent-config</code> sie erzeugt. Benötigt einen Beszel-Build mit Custom Metrics (siehe <a href="#3-experimentelle-diagramme-nicht-auf-dem-produktions-hub">Abschnitt 3</a>).</sub>
 
 </div>
 
@@ -38,7 +38,7 @@
 │  Fail2ban ──status──▶ beszel-fail2ban.py (systemd-Timer)     │
 │                           │ schreibt atomar                  │
 │                           ▼                                  │
-│              /var/lib/beszel-fail2ban/metrics                │
+│          /var/lib/beszel-fail2ban/metrics.prom               │
 │                           │ liest                            │
 │                           ▼                                  │
 │                  nativer Beszel-Agent ───────────┐           │
