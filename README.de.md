@@ -227,4 +227,4 @@ rm -rf /var/lib/beszel-fail2ban
 
 ---
 
-<div align="center"><sub>IP Geolocation by <a href="https://db-ip.com">DB-IP</a> (CC BY 4.0) · Kein offizielles Beszel-Projekt</sub></div>
+<div align="center"><sub>IP Geolocation by <a href="https://db-ip.com">DB-IP</a> (CC BY 4.0) · MIT-Lizenz · Kein offizielles Beszel-Projekt</sub></div>
