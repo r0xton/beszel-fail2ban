@@ -1,4 +1,6 @@
 import contextlib
+import datetime
+import gzip
 import importlib.util
 import io
 from pathlib import Path
@@ -10,6 +12,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('collector', Path(__file__).with_name('beszel-fail2ban.py'))
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
+REAL_EXTERNAL_EVENTS = c.external_events
 
 
 def jail(banned, failed, total_banned, total_failed):
@@ -50,6 +53,10 @@ class CollectorTests(unittest.TestCase):
         patcher = patch.object(c, 'open_geoip', return_value=None)
         self.open_geoip = patcher.start()
         self.addCleanup(patcher.stop)
+        # Never read the real log of the machine running the tests.
+        events = patch.object(c, 'external_events', return_value=[])
+        self.addCleanup(events.stop)
+        events.start()
 
     def test_geo_counts_distinct_ips(self):
         self.open_geoip.return_value = FakeReader()
@@ -150,6 +157,36 @@ class CollectorTests(unittest.TestCase):
             text = path.read_text()
             self.assertIn('"fail2ban_currently_failed_my_jail": "my jail"', text)
             self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_external_events(self):
+        now = datetime.datetime(2026, 12, 29, 12, 0, 0).timestamp()
+        line = '{} fail2ban.{}        [1]: {}  [{}] {} {}\n'
+        def ban(day, jail, ip, what='Ban'):
+            return line.format(f'2026-12-{day} 11:00:00,123', 'actions', 'NOTICE', jail, what, ip)
+        def found(day, jail, ip):
+            return line.format(f'2026-12-{day} 11:00:00,123', 'filter', 'INFO', jail, 'Found', ip + ' - 2026-12-29 11:00:00')
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d)/'fail2ban.log'
+            log.write_text(ban(29, 'web', '8.8.8.8') + ban(29, 'web', '8.8.8.8', 'Restore Ban')
+                           + ban(29, 'recidive', '8.8.8.8') + ban(29, 'sshd', '192.168.1.5')
+                           + ban(29, 'web', '203.0.113.5') + found(29, 'web', '9.9.9.9') + 'garbage\n')
+            Path(d, 'fail2ban.log.1').write_text(found(25, 'web', '9.9.9.9'))
+            with gzip.open(Path(d, 'fail2ban.log.2.gz'), 'wt') as f:
+                f.write(ban(10, 'web', '1.1.1.1'))
+            Path(d, 'fail2ban.log.bak').write_text(ban(29, 'web', '1.1.1.1'))
+            events = REAL_EXTERNAL_EVENTS(log, now)
+            with self.assertRaises(OSError):
+                REAL_EXTERNAL_EVENTS(Path(d)/'missing.log', now)
+        out = '\n'.join(c.external_metrics(events, ['recidive', 'sshd', 'web']))
+        for expected in ('bans{window="24h"} 1', 'bans{window="7d"} 1', 'bans{window="30d"} 2',
+                         'failures{window="24h"} 1', 'failures{window="7d"} 2',
+                         'bans_by_jail{jail="web"} 1', 'bans_by_jail{jail="recidive"} 1', 'bans_by_jail{jail="sshd"} 0'):
+            self.assertIn('fail2ban_external_' + expected, out)
+
+    def test_agent_config_external(self):
+        cfg = c.agent_config(['sshd'])
+        self.assertIn('"fail2ban_external_bans_24h": "Sperren, 24 Stunden"', cfg)
+        self.assertIn('"fail2ban_external_failures_by_jail_sshd": "sshd"', cfg)
 
     def test_series_key(self):
         self.assertEqual(c.series_key('m', 'a-b..c'), 'm_a_b_c')

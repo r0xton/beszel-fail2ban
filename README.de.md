@@ -6,7 +6,7 @@
 
 **Fail2ban-Metriken als Diagramme in [Beszel](https://beszel.dev): read-only, ohne zusätzlichen Port und ohne IPs in der Metrikdatei.**
 
-![Version](https://img.shields.io/badge/version-0.5.1-5b8def?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.6-5b8def?style=flat-square)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.8-3776ab?style=flat-square&logo=python&logoColor=white)
 ![systemd](https://img.shields.io/badge/systemd-timer-3fbfa0?style=flat-square)
 ![Tests](https://img.shields.io/badge/tests-21%20bestanden-3fbf7f?style=flat-square)
@@ -14,7 +14,7 @@
 
 <img src="docs/mockup.de.svg" alt="Mockup: vier Fail2ban-Liniendiagramme im Custom-Tab von Beszel" width="100%">
 
-<sub>Mockup mit Beispieldaten im Stil der Custom-Diagramme aus PR #2562: 4 der 7 Diagramme, Titel und Legenden so, wie <code>--agent-config</code> sie erzeugt. Benötigt einen Beszel-Build mit Custom Metrics (siehe <a href="#3-experimentelle-diagramme-nicht-auf-dem-produktions-hub">Abschnitt 3</a>).</sub>
+<sub>Mockup mit Beispieldaten im Stil der Custom-Diagramme aus PR #2562: 4 der 10 Diagramme, Titel und Legenden so, wie <code>--agent-config</code> sie erzeugt. Benötigt einen Beszel-Build mit Custom Metrics (siehe <a href="#3-experimentelle-diagramme-nicht-auf-dem-produktions-hub">Abschnitt 3</a>).</sub>
 
 </div>
 
@@ -63,6 +63,7 @@
 <details>
 <summary><b>Änderungen je Version</b></summary>
 
+- **v0.6:** Sperren und Fehlversuche von öffentlichen IP-Adressen als Summen für 24 Stunden, 7 und 30 Tage sowie je Jail (7 Tage), gelesen aus dem Fail2ban-Log samt rotierter Dateien.
 - **v0.5.1:** Compose-Vorlage gehärtet: Der Agent spricht Docker nur noch über einen lesenden `docker-socket-proxy` an (kein `docker.sock`-Mount mehr), der Hub hängt in einem eigenen Proxy-Netz `beszel-proxy` statt in einem mit anderen Diensten geteilten Netz. Collector-Code unverändert.
 - **v0.5:** Herkunft der gesperrten IPs nach Land (GeoIP, lokal mit DB-IP Lite), siehe [Abschnitt 4a](#4a-herkunft-nach-land-geoip-ab-v05).
 - **v0.4:** `--agent-config` erzeugt die Agent-Konfiguration mit lesbaren Legendennamen je Jail; Dockerfile und Compose-Vorlage für den Custom-Build unter `beszel-custom/`.
@@ -188,6 +189,8 @@ Der Agent identifiziert eine neue Messung anhand der Änderungszeit der Datei. D
 | `fail2ban_active_bans` | Summe aktiver Sperren, keine eindeutigen IPs |
 | `fail2ban_currently_banned`, `fail2ban_currently_failed` | Werte pro Jail |
 | `fail2ban_banned_total`, `fail2ban_failed_total` | kumulative Jail-Zähler, können sich zurücksetzen |
+| `fail2ban_external_bans{window="24h"}`, `fail2ban_external_failures` | Sperren und Fehlversuche öffentlicher IP-Adressen in 24 Stunden, 7 und 30 Tagen, ohne `recidive`; der eigene Anschluss zählt mit. Reicht nur so weit zurück, wie logrotate die Logs aufhebt. Fehlt, wenn Fail2ban nicht nach `/var/log/fail2ban.log` schreibt (anderer Pfad: `--log`) |
+| `fail2ban_external_bans_by_jail`, `fail2ban_external_failures_by_jail` | dasselbe je Jail, letzte 7 Tage |
 
 Rohwerte der Zähler sind keine Tagesstatistik; langfristige Beszel-Rollups mitteln Werte. IP-Listen und exakte Tageszahlen aus Logs sind nicht implementiert.
 

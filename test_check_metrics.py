@@ -13,6 +13,9 @@ class CheckTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'metrics.prom'
+        events = patch.object(c, 'external_events', return_value=[])
+        self.addCleanup(events.stop)
+        events.start()
         with patch.object(c, 'status', side_effect=['Jail list: sshd', jail(2, 1, 5, 6)]):
             self.data = c.collect()
         self.path.write_text(self.data)
